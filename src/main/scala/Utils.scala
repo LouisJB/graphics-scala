@@ -40,7 +40,7 @@ trait SettableFgColor {
 object GraphicUtils {
   import Math._
   val rand = new Random()
-  def rndColor = new Color(rand.nextFloat, rand.nextFloat, rand.nextFloat)
+  def rndColor = new Color(rand.nextFloat(), rand.nextFloat(), rand.nextFloat())
 
   def brighter(c: Color) = {
     val factor = 0.85

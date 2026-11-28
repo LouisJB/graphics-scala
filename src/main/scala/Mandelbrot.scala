@@ -26,8 +26,8 @@ object MandelbrotDemo {
   private val zoomFactor = 2.0
   private val pixSize = 1
   private val defaultScale = 250.0
-  private val defaultXloc = - 2.25
-  private val defaultYloc = - 1.5
+  private val defaultXloc = -2.25
+  private val defaultYloc = -1.5
   private val defaultDepth = 15
   private val delayMs = 500.0
 
@@ -95,7 +95,7 @@ object MandelbrotDemo {
       case KeyPressed(_, key, modifiers, _) => key match {
         case Key.Plus | Key.I =>
           xScale = xScale * zoomFactor
-          yScale = yScale * zoomFactor
+          yScale = yScale * zoomFactor.toInt
         case Key.Minus =>
           xScale = xScale / zoomFactor
           yScale = yScale / zoomFactor
@@ -202,7 +202,204 @@ case class Mandelbrot(pixSize: Int) {
       )
   }.toMap
 
-  def draw(g: Graphics2D, size: Dimension, xLoc: Double, yLoc: Double, xScale: Double, yScale: Double, depth: Int, colourOffset: Int = 0) = {
+  /**
+   * highly optimzed version
+   */
+  def draw(
+    g: Graphics2D,
+    size: Dimension,
+    xLoc: Double,
+    yLoc: Double,
+    xScale: Double,
+    yScale: Double,
+    depth: Int,
+    colourOffset: Int = 0
+  ): Unit = {
+
+    val width = size.width
+    val height = size.height
+
+    val image = new BufferedImage(
+      width,
+      height,
+      BufferedImage.TYPE_INT_RGB
+    )
+
+    val pixels = new Array[Int](width * height)
+
+    val paletteSize = maxDepth + 1
+    val offset = Math.floorMod(colourOffset, paletteSize)
+
+    // Precalculate colours
+    val colourLookup = Array.tabulate(depth + 1) { n =>
+      if (n == depth) Color.black.getRGB
+      else colourPallet((n + offset) % paletteSize).getRGB
+    }
+
+    val escapeColour = colourLookup(depth)
+
+    // Check whether the vertical axis is symmetrical
+    val symmetric = {
+      val top = yLoc
+      val bottom = (height - 1) / yScale + yLoc
+      math.abs(top + bottom) < 1e-10
+    }
+
+    val rows = if (symmetric) (height + 1) / 2 else height
+
+    for (j <- 0 until rows by pixSize) {
+
+      val cy = j / yScale + yLoc
+
+      for (i <- 0 until width by pixSize) {
+
+        val cx = i / xScale + xLoc
+
+        // Main cardioid / period-2 bulb tests
+        val x = cx - 0.25
+        val q = x * x + cy * cy
+
+        val inCardioid =
+          q * (q + x) <= 0.25 * cy * cy
+
+        val bx = cx + 1.0
+        val inBulb =
+          bx * bx + cy * cy <= 0.0625
+
+        val colour =
+          if (inCardioid || inBulb) {
+            escapeColour
+          } else {
+
+            var zr = cx
+            var zi = cy
+
+            var zr2 = zr * zr
+            var zi2 = zi * zi
+
+            var iterations = 0
+
+            while (zr2 + zi2 < 4.0 && iterations < depth) {
+
+              val nextZi = 2.0 * zr * zi + cy
+
+              zr = zr2 - zi2 + cx
+              zi = nextZi
+
+              zr2 = zr * zr
+              zi2 = zi * zi
+
+              iterations += 1
+            }
+
+            colourLookup(iterations)
+          }
+
+        // Fill the pixel block
+        val maxY = math.min(j + pixSize, height)
+        val maxX = math.min(i + pixSize, width)
+
+        var py = j
+
+        while (py < maxY) {
+
+          val row = py * width
+
+          var px = i
+
+          while (px < maxX) {
+            pixels(row + px) = colour
+            px += 1
+          }
+
+          // Mirror around the horizontal axis
+          if (symmetric) {
+            val mirrorY = height - 1 - py
+
+            if (mirrorY != py) {
+              val mirrorRow = mirrorY * width
+
+              px = i
+
+              while (px < maxX) {
+                pixels(mirrorRow + px) = colour
+                px += 1
+              }
+            }
+          }
+
+          py += 1
+        }
+      }
+    }
+
+    image.setRGB(0, 0, width, height, pixels, 0, width)
+
+    g.drawImage(image, 0, 0, null)
+
+    print(".")
+  }
+
+  /**
+   * Optimized for speed version
+   */
+  def draw2(
+    g: Graphics2D,
+    size: Dimension,
+    xLoc: Double,
+    yLoc: Double,
+    xScale: Double,
+    yScale: Double,
+    depth: Int,
+    colourOffset: Int = 0
+  ): Unit = {
+
+    val width = size.width
+    val height = size.height
+
+    val colours = colourPallet
+    val paletteSize = maxDepth + 1
+
+    for (i <- 0 until width by pixSize) {
+      val cx = i / xScale + xLoc
+
+      for (j <- 0 until height by pixSize) {
+        val cy = j / yScale + yLoc
+
+        var zr = cx
+        var zi = cy
+
+        var iterations = 0
+
+        while (
+          zr * zr + zi * zi < 4.0 &&
+          iterations < depth
+        ) {
+          val zr2 = zr * zr
+          val zi2 = zi * zi
+
+          val nextZi = 2.0 * zr * zi + cy
+          zr = zr2 - zi2 + cx
+          zi = nextZi
+
+          iterations += 1
+        }
+
+        val colour =
+          if (iterations == depth)
+            Color.black
+          else
+            colours((iterations + colourOffset) % paletteSize)
+
+        g.setColor(colour)
+        g.fillRect(i, j, pixSize, pixSize)
+      }
+    }
+
+    print(".")
+  }
+
+  def drawSlow(g: Graphics2D, size: Dimension, xLoc: Double, yLoc: Double, xScale: Double, yScale: Double, depth: Int, colourOffset: Int = 0) = {
     for (i <- 0 to size.width by pixSize) {
       for (j <- 0 to size.height by pixSize) {
         val x = i / xScale + xLoc

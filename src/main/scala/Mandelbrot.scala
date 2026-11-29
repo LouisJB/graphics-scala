@@ -28,8 +28,10 @@ object MandelbrotDemo {
   private val defaultScale = 250.0
   private val defaultXloc = -2.25
   private val defaultYloc = -1.5
-  private val defaultDepth = 15
-  private val delayMs = 500.0
+  private val defaultDepth = 25
+  private val defaultColourOffsetSpeed = 4
+  
+  private val delayMs = 250.0
 
   // event and draw from awt so actually safe mutability here
   private var xScale = defaultScale
@@ -45,6 +47,7 @@ object MandelbrotDemo {
   private var draggedToPoint = new Point(0, 0)
 
   private var colourOffset = 0
+  private var colourOffsetSpeed = defaultColourOffsetSpeed
 
   def rescale(upPoint: Point, size: Dimension) = {
     xLoc = xLoc + mouseDownPoint.x / xScale
@@ -69,7 +72,7 @@ object MandelbrotDemo {
 
     val timer = new Timer(delayMs.toInt, new jae.ActionListener() {
       def actionPerformed(e: jae.ActionEvent): Unit = {
-        colourOffset += 1
+        colourOffset += colourOffsetSpeed
         repaint()
       }
     })
@@ -158,6 +161,7 @@ object MandelbrotDemo {
         g2d.drawString(s"xScale: $xScale, yScale: $yScale, depth: $depth", 10, 20)
         g2d.drawString(s"xLoc: $xLoc, yLoc: $yLoc", 10, 40)
         g2d.drawString(s"mouse: ${mouseLoc.x}, ${mouseLoc.y}", 10, 60)
+        g2d.drawString(s"colour offset: ${colourOffset}", 10, 80)
       }
 
       // draw out the offline screen buffer to the displayed graphics screen, to display it
@@ -193,8 +197,58 @@ object MandelbrotDemo {
 
 case class Mandelbrot(pixSize: Int) {
   import Mandelbrot._
+  import Palettes._
   import Complex._
-  val colourPallet = (0 to maxDepth).map{ i =>
+
+  private val palette = rainbowPalette
+
+  def draw(g: Graphics2D, size: Dimension,
+           xLoc: Double, yLoc: Double,
+           xScale: Double, yScale: Double,
+           depth: Int = maxDepth, colourOffset: Int = 0) = {
+    val width = size.width
+    val height = size.height
+    val buffer = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val pixels = new Array[Int](width * height) // Use direct array
+    val offset = Math.floorMod(colourOffset, paletteSize)
+
+    for (x <- 0 until width by pixSize) {
+      val cx = x / xScale + xLoc
+
+      for (y <- 0 until height by pixSize) {
+        val cy = y / yScale + yLoc
+        
+        val iter = computeMandelbrot(cx, cy, depth)
+        val col = if (iter == depth)
+          Color.black.getRGB
+        else
+          palette((iter + offset) % paletteSize)
+        pixels(y * width + x) = col
+      }
+    }
+
+    buffer.setRGB(0, 0, width, height, pixels, 0, width)
+    g.drawImage(buffer, 0, 0, null)
+  }
+
+  // Optimized iteration (no allocations)
+  private def computeMandelbrot(zx: Double, zy: Double, maxIter: Int): Int = {
+    var re = zx
+    var im = zy
+    var iter = 0
+    val maxRadiusSq = 4.0 // |z| > 2 → z² > 4
+
+    while (iter < maxIter && (re * re + im * im) < maxRadiusSq) {
+      val re2 = re * re - im * im
+      im = 2 * re * im + zy
+      re = re2 + zx
+      iter += 1
+    }
+    iter
+  }
+
+  // older stuff
+  private val colourPalette1 = (0 to maxDepth).map{ i =>
     i -> new Color(
         pow(i, 3).toInt % 255,
         pow(i, 7).toInt % 255,
@@ -205,7 +259,7 @@ case class Mandelbrot(pixSize: Int) {
   /**
    * highly optimzed version
    */
-  def draw(
+  def draw1(
     g: Graphics2D,
     size: Dimension,
     xLoc: Double,
@@ -233,7 +287,7 @@ case class Mandelbrot(pixSize: Int) {
     // Precalculate colours
     val colourLookup = Array.tabulate(depth + 1) { n =>
       if (n == depth) Color.black.getRGB
-      else colourPallet((n + offset) % paletteSize).getRGB
+      else colourPalette1((n + offset) % paletteSize).getRGB
     }
 
     val escapeColour = colourLookup(depth)
@@ -334,7 +388,6 @@ case class Mandelbrot(pixSize: Int) {
     }
 
     image.setRGB(0, 0, width, height, pixels, 0, width)
-
     g.drawImage(image, 0, 0, null)
 
     print(".")
@@ -357,7 +410,6 @@ case class Mandelbrot(pixSize: Int) {
     val width = size.width
     val height = size.height
 
-    val colours = colourPallet
     val paletteSize = maxDepth + 1
 
     for (i <- 0 until width by pixSize) {
@@ -389,7 +441,7 @@ case class Mandelbrot(pixSize: Int) {
           if (iterations == depth)
             Color.black
           else
-            colours((iterations + colourOffset) % paletteSize)
+            colourPalette1((iterations + colourOffset) % paletteSize)
 
         g.setColor(colour)
         g.fillRect(i, j, pixSize, pixSize)
@@ -432,7 +484,7 @@ case class Mandelbrot(pixSize: Int) {
         val colour = if (inSet)
           Color.black
         else
-          colourPallet((iterations + colourOffset) % (maxDepth + 1))
+          colourPalette1((iterations + colourOffset) % (maxDepth + 1))
 
         g.setColor(colour)
         g.drawRect(i, j, pixSize, pixSize)
@@ -445,7 +497,41 @@ case class Mandelbrot(pixSize: Int) {
 }
 
 object Mandelbrot {
-  val maxDepth = 125
+  val maxDepth = 500
+}
+
+object Palettes {
+  import Mandelbrot._
+  val paletteSize = maxDepth + 1
+
+  // Precompute palette
+  val mbrotPalette: Array[Int] =
+    Array.tabulate(paletteSize) { iter =>
+      val hue = (iter * 256.0 / maxDepth).toInt % 256
+      Color.getHSBColor(hue / 255.0f, 0.8f, 1.0f).getRGB
+    }
+  val rainbowPalette: Array[Int] =
+    Array.tabulate(paletteSize) { iter =>
+      val t = iter.toDouble / maxDepth
+
+      val hue = (t * 360.0).toFloat
+      val saturation = 0.95f
+      val brightness =
+        (0.65 + 0.35 * math.pow(math.sin(t * math.Pi * 8), 2)).toFloat
+
+      Color.getHSBColor(
+        hue / 360.0f,
+        saturation,
+        brightness
+      ).getRGB
+    }
+  val ogPalette: Array[Int] =
+    Array.tabulate(paletteSize) { iter =>
+      val r = (pow(iter, 3).toInt % 256) << 16
+      val g = (pow(iter, 7).toInt % 256) << 8
+      val b = pow(iter, 5).toInt % 256
+      (r | g | b)
+  }  
 }
 
 case class Complex(val re: Double, val im: Double) {

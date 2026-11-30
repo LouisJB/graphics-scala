@@ -21,7 +21,7 @@ import utils._
 
 
 object MandelbrotDemo {
-  private val defaultSize = 800
+  private val defaultSize = 1000
   private val titleMsg = "Mandelbrot"
   private val zoomFactor = 2.0
   private val pixSize = 1
@@ -29,9 +29,9 @@ object MandelbrotDemo {
   private val defaultXloc = -2.25
   private val defaultYloc = -1.5
   private val defaultDepth = 25
-  private val defaultColourOffsetSpeed = 4
+  private val defaultColourOffsetSpeed = 2
   
-  private val delayMs = 250.0
+  private val delayMs = 100.0
 
   // event and draw from awt so actually safe mutability here
   private var xScale = defaultScale
@@ -140,34 +140,36 @@ object MandelbrotDemo {
 
     override def paintComponent(g: Graphics2D): Unit = {
       super.paintComponent(g)
-      
-      // set up an offscreen screen buffer to render off
-      val buffImg = new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_RGB)
-      val g2d = buffImg.createGraphics()
-      g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
 
-      mamdelbrot.draw(g2d, size, xLoc, yLoc, xScale, yScale, depth, colourOffset)
+      mamdelbrot.draw(
+        g,
+        size,
+        xLoc, yLoc,
+        xScale, yScale,
+        depth,
+        colourOffset
+      )
 
       if (showDragRect) {
-        g2d.setColor(Color.white)
-        g2d.drawRect(
-          min(mouseDownPoint.x, draggedToPoint.x), min(mouseDownPoint.y, draggedToPoint.y),
-          abs(mouseDownPoint.x - draggedToPoint.x), abs(mouseDownPoint.y - draggedToPoint.y)
+        g.setColor(Color.white)
+        g.drawRect(
+          min(mouseDownPoint.x, draggedToPoint.x),
+          min(mouseDownPoint.y, draggedToPoint.y),
+          abs(mouseDownPoint.x - draggedToPoint.x),
+          abs(mouseDownPoint.y - draggedToPoint.y)
         )
       }
-  
-      if (showStats) {
-        g2d.setColor(Color.white)
-        g2d.drawString(s"xScale: $xScale, yScale: $yScale, depth: $depth", 10, 20)
-        g2d.drawString(s"xLoc: $xLoc, yLoc: $yLoc", 10, 40)
-        g2d.drawString(s"mouse: ${mouseLoc.x}, ${mouseLoc.y}", 10, 60)
-        g2d.drawString(s"colour offset: ${colourOffset}", 10, 80)
-      }
 
-      // draw out the offline screen buffer to the displayed graphics screen, to display it
-      val g2dr = g // g.asInstanceOf[Graphics2D]
-      g2dr.drawImage(buffImg, 0, 0, null)
-      g2d.dispose()
+      if (showStats) {
+        g.setColor(Color.white)
+        g.drawString(
+          s"xScale: $xScale, yScale: $yScale, depth: $depth",
+          10, 20
+        )
+        g.drawString(s"Location: x: $xLoc, y: $yLoc", 10, 40)
+        g.drawString(s"Mouse: ${mouseLoc.x}, ${mouseLoc.y}", 10, 60)
+        g.drawString(s"Colour offset: $colourOffset", 10, 80)
+      }
     }
   }
 
@@ -195,262 +197,236 @@ object MandelbrotDemo {
   }
 }
 
+
 case class Mandelbrot(pixSize: Int) {
   import Mandelbrot._
   import Palettes._
   import Complex._
 
-  private val palette = rainbowPalette
+  import java.awt.image.DataBufferInt
 
-  def draw(g: Graphics2D, size: Dimension,
-           xLoc: Double, yLoc: Double,
-           xScale: Double, yScale: Double,
-           depth: Int = maxDepth, colourOffset: Int = 0) = {
-    val width = size.width
-    val height = size.height
-    val buffer = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
-    val pixels = new Array[Int](width * height) // Use direct array
-    val offset = Math.floorMod(colourOffset, paletteSize)
+  private val palette = steppedPalette
+
+  // Cached geometry - safe because rendering is single treaded
+  private var iterBuffer: Array[Int] = Array.empty[Int]
+  private var cachedWidth = 0
+  private var cachedHeight = 0
+  private var cachedXLoc = Double.NaN
+  private var cachedYLoc = Double.NaN
+  private var cachedXScale = Double.NaN
+  private var cachedYScale = Double.NaN
+  private var cachedDepth = -1
+  private var cachedColourOffset = Int.MinValue
+  private val colourLookup = new Array[Int](maxDepth + 1)
+  private var lastRenderTime = 0L
+
+  // Persistent image and direct pixel access
+  private var image: BufferedImage = null
+  private var imagePixels: Array[Int] = Array.empty[Int]
+
+  private val black = Color.black.getRGB
+
+  private def needsRecalculation(
+    width: Int,
+    height: Int,
+    xLoc: Double,
+    yLoc: Double,
+    xScale: Double,
+    yScale: Double,
+    depth: Int
+  ): Boolean =
+    width != cachedWidth ||
+    height != cachedHeight ||
+    xLoc != cachedXLoc ||
+    yLoc != cachedYLoc ||
+    xScale != cachedXScale ||
+    yScale != cachedYScale ||
+    depth != cachedDepth
+
+  private def calculateIterations(
+    width: Int,
+    height: Int,
+    xLoc: Double,
+    yLoc: Double,
+    xScale: Double,
+    yScale: Double,
+    depth: Int
+  ): Unit = {
+
+    iterBuffer = new Array[Int](width * height)
 
     for (x <- 0 until width by pixSize) {
       val cx = x / xScale + xLoc
 
       for (y <- 0 until height by pixSize) {
         val cy = y / yScale + yLoc
-        
+
         val iter = computeMandelbrot(cx, cy, depth)
-        val col = if (iter == depth)
-          Color.black.getRGB
-        else
-          palette((iter + offset) % paletteSize)
-        pixels(y * width + x) = col
+
+        // Fill the entire pixel block when pixSize > 1
+        for (dx <- 0 until pixSize if x + dx < width;
+             dy <- 0 until pixSize if y + dy < height) {
+          iterBuffer((y + dy) * width + (x + dx)) = iter
+        }
       }
     }
 
-    buffer.setRGB(0, 0, width, height, pixels, 0, width)
-    g.drawImage(buffer, 0, 0, null)
+    cachedWidth = width
+    cachedHeight = height
+    cachedXLoc = xLoc
+    cachedYLoc = yLoc
+    cachedXScale = xScale
+    cachedYScale = yScale
+    cachedDepth = depth
   }
 
-  // Optimized iteration (no allocations)
-  private def computeMandelbrot(zx: Double, zy: Double, maxIter: Int): Int = {
-    var re = zx
-    var im = zy
-    var iter = 0
-    val maxRadiusSq = 4.0 // |z| > 2 → z² > 4
+  private def ensureImage(width: Int, height: Int): Unit = {
+    if (image == null ||
+        image.getWidth != width ||
+        image.getHeight != height) {
 
-    while (iter < maxIter && (re * re + im * im) < maxRadiusSq) {
+      image = new BufferedImage(
+        width,
+        height,
+        BufferedImage.TYPE_INT_RGB
+      )
+
+      imagePixels =
+        image.getRaster.getDataBuffer
+          .asInstanceOf[DataBufferInt]
+          .getData
+    }
+  }
+
+  def draw(
+    g: Graphics2D,
+    size: Dimension,
+    xLoc: Double,
+    yLoc: Double,
+    xScale: Double,
+    yScale: Double,
+    depth: Int = maxDepth,
+    colourOffset: Int = 0
+  ): Unit = {
+
+    val startTime = System.nanoTime()
+
+    val width = size.width
+    val height = size.height
+
+    if (width <= 0 || height <= 0) return
+
+    // Check geometry BEFORE recalculating (important!)
+    val geometryChanged = needsRecalculation(
+      width, height,
+      xLoc, yLoc,
+      xScale, yScale,
+      depth
+    )
+
+    // Recalculate iterations only when geometry changes
+    if (geometryChanged) {
+      calculateIterations(
+        width, height,
+        xLoc, yLoc,
+        xScale, yScale,
+        depth
+      )
+    }
+
+    // Create image only when dimensions change
+    ensureImage(width, height)
+
+    // Normalise colour offset
+    val offset = Math.floorMod(colourOffset, paletteSize)
+
+    // Recolour only when geometry or colour changes
+    if (geometryChanged || offset != cachedColourOffset) {
+
+      // Build palette lookup table
+      var i = 0
+      while (i < depth) {
+        colourLookup(i) =
+          palette((i + offset) % paletteSize)
+        i += 1
+      }
+
+      colourLookup(depth) = black
+
+      // Apply colours using lookup table
+      i = 0
+      while (i < iterBuffer.length) {
+        imagePixels(i) = colourLookup(iterBuffer(i))
+        i += 1
+      }
+
+      cachedColourOffset = offset
+    }
+
+    // Draw cached image
+    g.drawImage(image, 0, 0, null)
+
+    // Store timing without expensive console output
+    lastRenderTime =
+      (System.nanoTime() - startTime) / 1_000_000
+  }
+
+  // Calculate how many iterations a point takes to escape the Mandelbrot set.
+  // Returns maxIter for points that haven't escaped within the iteration limit.
+  // Optimized Mandelbrot iteration (no allocations)
+  private def computeMandelbrot(
+    zx: Double,
+    zy: Double,
+    maxIter: Int
+  ): Int = {
+
+    // Test whether the point lies inside the main cardioid.
+    // Points here are guaranteed to remain bounded, so no iteration is needed.
+    val qx = zx - 0.25
+    val q = qx * qx + zy * zy
+
+    if (q * (q + qx) <= 0.25 * zy * zy)
+      return maxIter
+
+    // Test whether the point lies inside the period-2 bulb,
+    // the circular region centred at (-1, 0) with radius 0.25.
+    // These points are also guaranteed to remain bounded.
+    val bulbX = zx + 1.0
+    if (bulbX * bulbX + zy * zy <= 0.0625)
+      return maxIter
+
+    // Start at z = 0. The Mandelbrot recurrence is:
+    // z(n+1) = z(n)^2 + c
+    // where c = zx + zy*i.
+    var re = 0.0
+    var im = 0.0
+    var iter = 0
+
+    // Continue while we haven't reached the iteration limit
+    // and the magnitude of z is less than 2.
+    // Once |z| exceeds 2, the point is guaranteed to escape.
+    // Squared magnitude avoids the more expensive square root.
+    while (iter < maxIter && re * re + im * im < 4.0) {
+
+      // Expand (re + im*i)^2 + c:
+      // Real part: re² - im² + zx
+      // Imaginary part: 2*re*im + zy
+      //
+      // Calculate the real component first so both calculations
+      // use the OLD real and imaginary values.
       val re2 = re * re - im * im
-      im = 2 * re * im + zy
+      im = 2.0 * re * im + zy
       re = re2 + zx
+
       iter += 1
     }
+
+    // A lower count means the point escaped quickly.
+    // maxIter means it did not escape within the iteration limit.
     iter
   }
 
   // older stuff
-  private val colourPalette1 = (0 to maxDepth).map{ i =>
-    i -> new Color(
-        pow(i, 3).toInt % 255,
-        pow(i, 7).toInt % 255,
-        pow(i, 5).toInt % 255
-      )
-  }.toMap
-
-  /**
-   * highly optimzed version
-   */
-  def draw1(
-    g: Graphics2D,
-    size: Dimension,
-    xLoc: Double,
-    yLoc: Double,
-    xScale: Double,
-    yScale: Double,
-    depth: Int,
-    colourOffset: Int = 0
-  ): Unit = {
-
-    val width = size.width
-    val height = size.height
-
-    val image = new BufferedImage(
-      width,
-      height,
-      BufferedImage.TYPE_INT_RGB
-    )
-
-    val pixels = new Array[Int](width * height)
-
-    val paletteSize = maxDepth + 1
-    val offset = Math.floorMod(colourOffset, paletteSize)
-
-    // Precalculate colours
-    val colourLookup = Array.tabulate(depth + 1) { n =>
-      if (n == depth) Color.black.getRGB
-      else colourPalette1((n + offset) % paletteSize).getRGB
-    }
-
-    val escapeColour = colourLookup(depth)
-
-    // Check whether the vertical axis is symmetrical
-    val symmetric = {
-      val top = yLoc
-      val bottom = (height - 1) / yScale + yLoc
-      math.abs(top + bottom) < 1e-10
-    }
-
-    val rows = if (symmetric) (height + 1) / 2 else height
-
-    for (j <- 0 until rows by pixSize) {
-
-      val cy = j / yScale + yLoc
-
-      for (i <- 0 until width by pixSize) {
-
-        val cx = i / xScale + xLoc
-
-        // Main cardioid / period-2 bulb tests
-        val x = cx - 0.25
-        val q = x * x + cy * cy
-
-        val inCardioid =
-          q * (q + x) <= 0.25 * cy * cy
-
-        val bx = cx + 1.0
-        val inBulb =
-          bx * bx + cy * cy <= 0.0625
-
-        val colour =
-          if (inCardioid || inBulb) {
-            escapeColour
-          } else {
-
-            var zr = cx
-            var zi = cy
-
-            var zr2 = zr * zr
-            var zi2 = zi * zi
-
-            var iterations = 0
-
-            while (zr2 + zi2 < 4.0 && iterations < depth) {
-
-              val nextZi = 2.0 * zr * zi + cy
-
-              zr = zr2 - zi2 + cx
-              zi = nextZi
-
-              zr2 = zr * zr
-              zi2 = zi * zi
-
-              iterations += 1
-            }
-
-            colourLookup(iterations)
-          }
-
-        // Fill the pixel block
-        val maxY = math.min(j + pixSize, height)
-        val maxX = math.min(i + pixSize, width)
-
-        var py = j
-
-        while (py < maxY) {
-
-          val row = py * width
-
-          var px = i
-
-          while (px < maxX) {
-            pixels(row + px) = colour
-            px += 1
-          }
-
-          // Mirror around the horizontal axis
-          if (symmetric) {
-            val mirrorY = height - 1 - py
-
-            if (mirrorY != py) {
-              val mirrorRow = mirrorY * width
-
-              px = i
-
-              while (px < maxX) {
-                pixels(mirrorRow + px) = colour
-                px += 1
-              }
-            }
-          }
-
-          py += 1
-        }
-      }
-    }
-
-    image.setRGB(0, 0, width, height, pixels, 0, width)
-    g.drawImage(image, 0, 0, null)
-
-    print(".")
-  }
-
-  /**
-   * Optimized for speed version
-   */
-  def draw2(
-    g: Graphics2D,
-    size: Dimension,
-    xLoc: Double,
-    yLoc: Double,
-    xScale: Double,
-    yScale: Double,
-    depth: Int,
-    colourOffset: Int = 0
-  ): Unit = {
-
-    val width = size.width
-    val height = size.height
-
-    val paletteSize = maxDepth + 1
-
-    for (i <- 0 until width by pixSize) {
-      val cx = i / xScale + xLoc
-
-      for (j <- 0 until height by pixSize) {
-        val cy = j / yScale + yLoc
-
-        var zr = cx
-        var zi = cy
-
-        var iterations = 0
-
-        while (
-          zr * zr + zi * zi < 4.0 &&
-          iterations < depth
-        ) {
-          val zr2 = zr * zr
-          val zi2 = zi * zi
-
-          val nextZi = 2.0 * zr * zi + cy
-          zr = zr2 - zi2 + cx
-          zi = nextZi
-
-          iterations += 1
-        }
-
-        val colour =
-          if (iterations == depth)
-            Color.black
-          else
-            colourPalette1((iterations + colourOffset) % paletteSize)
-
-        g.setColor(colour)
-        g.fillRect(i, j, pixSize, pixSize)
-      }
-    }
-
-    print(".")
-  }
-
   def drawSlow(g: Graphics2D, size: Dimension, xLoc: Double, yLoc: Double, xScale: Double, yScale: Double, depth: Int, colourOffset: Int = 0) = {
     for (i <- 0 to size.width by pixSize) {
       for (j <- 0 to size.height by pixSize) {
@@ -484,7 +460,7 @@ case class Mandelbrot(pixSize: Int) {
         val colour = if (inSet)
           Color.black
         else
-          colourPalette1((iterations + colourOffset) % (maxDepth + 1))
+          Color(palette(iterations + colourOffset) % (maxDepth + 1))
 
         g.setColor(colour)
         g.drawRect(i, j, pixSize, pixSize)
@@ -497,19 +473,20 @@ case class Mandelbrot(pixSize: Int) {
 }
 
 object Mandelbrot {
-  val maxDepth = 500
+  val maxDepth = 1000
 }
 
+// Precompute palettes
 object Palettes {
   import Mandelbrot._
   val paletteSize = maxDepth + 1
 
-  // Precompute palette
   val mbrotPalette: Array[Int] =
     Array.tabulate(paletteSize) { iter =>
       val hue = (iter * 256.0 / maxDepth).toInt % 256
       Color.getHSBColor(hue / 255.0f, 0.8f, 1.0f).getRGB
     }
+
   val rainbowPalette: Array[Int] =
     Array.tabulate(paletteSize) { iter =>
       val t = iter.toDouble / maxDepth
@@ -525,13 +502,99 @@ object Palettes {
         brightness
       ).getRGB
     }
+
   val ogPalette: Array[Int] =
     Array.tabulate(paletteSize) { iter =>
       val r = (pow(iter, 3).toInt % 256) << 16
       val g = (pow(iter, 7).toInt % 256) << 8
       val b = pow(iter, 5).toInt % 256
       (r | g | b)
-  }  
+  }
+
+  val retroPalette: Array[Int] = {
+    val stops = Array(
+      Color(0, 0, 128),       // Deep blue
+      Color(0, 40, 255),      // Electric blue
+      Color(0, 255, 255),     // Cyan
+      Color(255, 0, 255),     // Magenta
+      Color(255, 0, 64),      // Hot pink/red
+      Color(255, 128, 0),     // Orange
+      Color(255, 255, 0),     // Acid yellow
+      Color(128, 255, 0),     // Neon green
+      Color(0, 255, 128),     // Turquoise
+      Color(0, 0, 128)        // Deep blue
+    )
+
+    Array.tabulate(paletteSize) { iter =>
+      val t = iter.toDouble / maxDepth * (stops.length - 1)
+      val index = t.toInt.min(stops.length - 2)
+      val fraction = t - index
+
+      def blend(a: Int, b: Int): Int =
+        (a + (b - a) * fraction).toInt
+
+      val a = stops(index)
+      val b = stops(index + 1)
+
+      val r = blend(a.getRed, b.getRed)
+      val g = blend(a.getGreen, b.getGreen)
+      val blue = blend(a.getBlue, b.getBlue)
+
+      new Color(r, g, blue).getRGB
+    }
+  }
+
+  val electricPalette: Array[Int] = {
+    val stops = Array(
+      Color(0, 0, 40),       // Almost black navy
+      Color(0, 0, 255),      // Electric blue
+      Color(0, 220, 255),    // Bright cyan
+      Color(0, 255, 120),    // Neon green
+      Color(255, 255, 0),    // Acid yellow
+      Color(255, 100, 0),    // Orange
+      Color(255, 0, 0),      // Bright red
+      Color(255, 0, 180),    // Hot pink
+      Color(180, 0, 255),    // Purple
+      Color(0, 0, 255)       // Back to blue
+    )
+
+    Array.tabulate(paletteSize) { iter =>
+      val t = iter.toDouble / maxDepth * (stops.length - 1)
+      val index = t.toInt.min(stops.length - 2)
+      val fraction = t - index
+
+      def blend(a: Int, b: Int): Int =
+        (a + (b - a) * fraction).toInt
+
+      val a = stops(index)
+      val b = stops(index + 1)
+
+      new Color(
+        blend(a.getRed, b.getRed),
+        blend(a.getGreen, b.getGreen),
+        blend(a.getBlue, b.getBlue)
+      ).getRGB
+    }
+  }
+
+  val steppedPalette: Array[Int] = {
+    val stops = Array(
+      Color(255, 0, 0),       // Red
+      Color(0, 255, 255),     // Cyan
+      Color(255, 255, 0),     // Yellow
+      Color(180, 0, 255),     // Purple
+      Color(0, 255, 0),       // Green
+      Color(255, 0, 180),     // Magenta
+      Color(0, 100, 255),     // Blue
+      Color(255, 140, 0),     // Orange
+      Color(255, 255, 255),   // White
+      Color(0, 0, 0)          // Black
+    )
+
+    Array.tabulate(paletteSize) { iter =>
+      stops((iter / 3) % stops.length).getRGB
+    }
+  }
 }
 
 case class Complex(val re: Double, val im: Double) {

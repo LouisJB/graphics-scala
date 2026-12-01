@@ -255,20 +255,54 @@ case class Mandelbrot(pixSize: Int) {
 
     iterBuffer = new Array[Int](width * height)
 
-    for (x <- 0 until width by pixSize) {
-      val cx = x / xScale + xLoc
+    val xBlockCount = (width + pixSize - 1) / pixSize
+    val yBlockCount = (height + pixSize - 1) / pixSize
+    val cxValues = new Array[Double](xBlockCount)
+    val cyValues = new Array[Double](yBlockCount)
 
-      for (y <- 0 until height by pixSize) {
-        val cy = y / yScale + yLoc
+    var bx = 0
+    while (bx < xBlockCount) {
+      val x = bx * pixSize
+      cxValues(bx) = x / xScale + xLoc
+      bx += 1
+    }
+    var by = 0
+    while (by < yBlockCount) {
+      val y = by * pixSize
+      cyValues(by) = y / yScale + yLoc
+      by += 1
+    }
 
+    by = 0
+    while (by < yBlockCount) {
+      val y = by * pixSize
+      val cy = cyValues(by)
+      val blockHeight = math.min(pixSize, height - y)
+      bx = 0
+
+      while (bx < xBlockCount) {
+        val x = bx * pixSize
+        val cx = cxValues(bx)
         val iter = computeMandelbrot(cx, cy, depth)
+        val blockWidth = math.min(pixSize, width - x)
 
-        // Fill the entire pixel block when pixSize > 1
-        for (dx <- 0 until pixSize if x + dx < width;
-             dy <- 0 until pixSize if y + dy < height) {
-          iterBuffer((y + dy) * width + (x + dx)) = iter
+        if (blockWidth == 1 && blockHeight == 1) {
+          iterBuffer(y * width + x) = iter
+        } else {
+          var dy = 0
+          while (dy < blockHeight) {
+            val rowOffset = (y + dy) * width + x
+            var dx = 0
+            while (dx < blockWidth) {
+              iterBuffer(rowOffset + dx) = iter
+              dx += 1
+            }
+            dy += 1
+          }
         }
+        bx += 1
       }
+      by += 1
     }
 
     cachedWidth = width
@@ -406,7 +440,8 @@ case class Mandelbrot(pixSize: Int) {
     // and the magnitude of z is less than 2.
     // Once |z| exceeds 2, the point is guaranteed to escape.
     // Squared magnitude avoids the more expensive square root.
-    while (iter < maxIter && re * re + im * im < 4.0) {
+    var magnitudeSquared = 0.0
+    while (iter < maxIter && magnitudeSquared < 4.0) {
 
       // Expand (re + im*i)^2 + c:
       // Real part: re² - im² + zx
@@ -415,8 +450,10 @@ case class Mandelbrot(pixSize: Int) {
       // Calculate the real component first so both calculations
       // use the OLD real and imaginary values.
       val re2 = re * re - im * im
-      im = 2.0 * re * im + zy
+      val im2 = 2.0 * re * im + zy
       re = re2 + zx
+      im = im2
+      magnitudeSquared = re * re + im * im
 
       iter += 1
     }
@@ -427,40 +464,16 @@ case class Mandelbrot(pixSize: Int) {
   }
 
   // older stuff
-  def drawSlow(g: Graphics2D, size: Dimension, xLoc: Double, yLoc: Double, xScale: Double, yScale: Double, depth: Int, colourOffset: Int = 0) = {
-    for (i <- 0 to size.width by pixSize) {
-      for (j <- 0 to size.height by pixSize) {
+  def drawSlow(g: Graphics2D, size: Dimension, xLoc: Double, yLoc: Double, xScale: Double, yScale: Double, depth: Int, colourOffset: Int = 0): Unit = {
+    for (i <- 0 until size.width by pixSize) {
+      for (j <- 0 until size.height by pixSize) {
         val x = i / xScale + xLoc
         val y = j / yScale + yLoc
-        val z0 = new Complex(x, y)
-       
-        var z = z0
-        var iterations = 0
-        var inSet = false
-
-        // Mandelbrot looks for divergence up to max depth interations
-        while (z.r < 2 && !inSet) {
-          z = square(z) plus z0 // Mandelbrot
-          //z = z mult sin(z)
-          iterations += 1
-          inSet = iterations == depth
-        }
-/*
-        var isRoot = false
-        while (!isRoot && !inSet) {
-          val num = z.toPolar.pow(3).toCartesian minus 1
-          val den = square(z) mult 3
-          val znew = z minus (num divide den) plus z0
-          iterations += 1
-          isRoot = nearlyZero(num.r) || nearlyZero((znew minus z).r)
-          z = znew
-          inSet = iterations == depth
-        }
-*/
-        val colour = if (inSet)
+        val iterations = computeMandelbrot(x, y, depth)
+        val colour = if (iterations == depth)
           Color.black
         else
-          Color(palette(iterations + colourOffset) % (maxDepth + 1))
+          Color(palette(Math.floorMod(iterations + colourOffset, paletteSize)) % (maxDepth + 1))
 
         g.setColor(colour)
         g.drawRect(i, j, pixSize, pixSize)

@@ -16,6 +16,7 @@ import scala.swing.event._
 import scala.swing.Component
 import javax.swing.Timer
 import java.awt.{event => jae}
+import scala.collection.parallel.CollectionConverters.*
 
 import utils._
 
@@ -273,16 +274,15 @@ case class Mandelbrot(pixSize: Int) {
       by += 1
     }
 
-    by = 0
-    while (by < yBlockCount) {
+    def calculateRow(by: Int): Unit = {
       val y = by * pixSize
       val cy = cyValues(by)
       val blockHeight = math.min(pixSize, height - y)
-      bx = 0
+      var blockX = 0
 
-      while (bx < xBlockCount) {
-        val x = bx * pixSize
-        val cx = cxValues(bx)
+      while (blockX < xBlockCount) {
+        val x = blockX * pixSize
+        val cx = cxValues(blockX)
         val iter = computeMandelbrot(cx, cy, depth)
         val blockWidth = math.min(pixSize, width - x)
 
@@ -300,9 +300,18 @@ case class Mandelbrot(pixSize: Int) {
             dy += 1
           }
         }
-        bx += 1
+        blockX += 1
       }
-      by += 1
+    }
+
+    if (xBlockCount.toLong * yBlockCount >= 4096L) {
+      (0 until yBlockCount).par.foreach(calculateRow)
+    } else {
+      by = 0
+      while (by < yBlockCount) {
+        calculateRow(by)
+        by += 1
+      }
     }
 
     cachedWidth = width

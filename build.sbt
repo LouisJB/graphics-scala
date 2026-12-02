@@ -14,5 +14,8 @@ lazy val root = project
       "-language:existentials",
       "-Werror",
     ),
-    libraryDependencies += "org.scala-lang.modules" %% "scala-swing" % "3.0.0"
+    libraryDependencies ++= Seq(
+      "org.scala-lang.modules" %% "scala-swing" % "3.0.0",
+      "org.scala-lang.modules" %% "scala-parallel-collections" % "1.3.0"
+    )
   )

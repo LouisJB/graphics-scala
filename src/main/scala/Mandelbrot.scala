@@ -29,7 +29,7 @@ object MandelbrotDemo {
   private val defaultScale = 250.0
   private val defaultXloc = -2.25
   private val defaultYloc = -1.5
-  private val defaultDepth = 25
+  private val defaultDepth = 50
   private val defaultColourOffsetSpeed = 2
   
   private val delayMs = 100.0
@@ -495,7 +495,7 @@ case class Mandelbrot(pixSize: Int) {
 }
 
 object Mandelbrot {
-  val maxDepth = 1000
+  val maxDepth = 5000
 }
 
 // Precompute palettes

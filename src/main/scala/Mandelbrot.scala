@@ -129,6 +129,10 @@ object MandelbrotDemo {
           showStats = !showStats
         case Key.C =>
           if (timer.isRunning) timer.stop else timer.start
+        case Key.OpenBracket =>
+          mamdelbrot.cyclePalette(-1)
+        case Key.CloseBracket =>
+          mamdelbrot.cyclePalette(1)
         case Key.X | Key.Q | Key.Escape =>
           System.exit(0)
         case _ =>
@@ -170,6 +174,7 @@ object MandelbrotDemo {
         g.drawString(s"Location: x: $xLoc, y: $yLoc", 10, 40)
         g.drawString(s"Mouse: ${mouseLoc.x}, ${mouseLoc.y}", 10, 60)
         g.drawString(s"Colour offset: $colourOffset", 10, 80)
+        g.drawString(s"Palette: ${mamdelbrot.paletteName}", 10, 100)
       }
     }
   }
@@ -206,7 +211,18 @@ case class Mandelbrot(pixSize: Int) {
 
   import java.awt.image.DataBufferInt
 
-  private val palette = steppedPalette
+  private val palettes = Array(
+    "Stepped" -> steppedPalette,
+    "Mandelbrot" -> mbrotPalette,
+    "Rainbow" -> rainbowPalette,
+    "Original" -> ogPalette,
+    "Retro" -> retroPalette,
+    "Electric" -> electricPalette
+  )
+  private var paletteIndex = 0
+  private var cachedPaletteIndex = -1
+  private def palette = palettes(paletteIndex)._2
+  def paletteName: String = palettes(paletteIndex)._1
 
   // Cached geometry - safe because rendering is single treaded
   private var iterBuffer: Array[Int] = Array.empty[Int]
@@ -226,6 +242,9 @@ case class Mandelbrot(pixSize: Int) {
   private var imagePixels: Array[Int] = Array.empty[Int]
 
   private val black = Color.black.getRGB
+
+  def cyclePalette(direction: Int): Unit =
+    paletteIndex = Math.floorMod(paletteIndex + direction, palettes.length)
 
   private def needsRecalculation(
     width: Int,
@@ -382,9 +401,10 @@ case class Mandelbrot(pixSize: Int) {
 
     // Normalise colour offset
     val offset = Math.floorMod(colourOffset, paletteSize)
+    val paletteChanged = paletteIndex != cachedPaletteIndex
 
     // Recolour only when geometry or colour changes
-    if (geometryChanged || offset != cachedColourOffset) {
+    if (geometryChanged || paletteChanged || offset != cachedColourOffset) {
 
       // Build palette lookup table
       var i = 0
@@ -404,6 +424,7 @@ case class Mandelbrot(pixSize: Int) {
       }
 
       cachedColourOffset = offset
+      cachedPaletteIndex = paletteIndex
     }
 
     // Draw cached image
